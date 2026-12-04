@@ -67,11 +67,12 @@ try {
     }
 
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $script:LogFile = Join-Path $LogDir ("choco-upgrade-{0}.log" -f $stamp)
+    $script:LogFile = Join-Path $LogDir ("choco-upgrade-{0}-{1}.log" -f $stamp, $PID)
     $latest = Join-Path $LogDir 'latest.log'
 
     # Also mirror into latest.log for easy tailing.
-    '' | Set-Content -LiteralPath $script:LogFile -Encoding UTF8
+    $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($script:LogFile, '', $utf8NoBom)
     Write-Log "Begin Chocolatey upgrade (DryRun=$DryRun user=$env:USERNAME computer=$env:COMPUTERNAME pid=$PID)"
     Write-Log ("Identity: {0}" -f [Security.Principal.WindowsIdentity]::GetCurrent().Name)
 
