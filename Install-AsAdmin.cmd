@@ -10,6 +10,17 @@ if not %errorlevel%==0 (
 )
 
 set "ROOT=%~dp0"
+
+if not exist "%ProgramData%\chocolatey\bin\choco.exe" (
+  echo Chocolatey not found — installing system-wide...
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Set-ExecutionPolicy Bypass -Scope Process -Force; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; iex ((New-Object Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1'))"
+  if errorlevel 1 (
+    echo Chocolatey install failed.
+    pause
+    exit /b 1
+  )
+)
+
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ROOT%Register-ChocolateyUpdateTask.ps1"
 if errorlevel 1 (
   echo Registration failed.

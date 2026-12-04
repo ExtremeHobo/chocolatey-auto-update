@@ -39,7 +39,9 @@ iex ((New-Object System.Net.WebClient).DownloadString('https://community.chocola
 ## Install / register (any Windows box)
 
 1. Copy this folder somewhere convenient (or clone the repo).
-2. Open **elevated** PowerShell:
+2. Easiest: double-click **`Install-AsAdmin.cmd`** and approve the one UAC prompt (registers the SYSTEM task and runs a silent DryRun smoke test).
+
+Or open **elevated** PowerShell:
 
 ```powershell
 cd path\to\chocolatey-auto-update
