@@ -1,0 +1,11 @@
+*.log
+logs/
+.DS_Store
+Thumbs.db
+*.choco
+*.nupkg
+local/
+*.secret
+*.key
+.env
+.env.*
