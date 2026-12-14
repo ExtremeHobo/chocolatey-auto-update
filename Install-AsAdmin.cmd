@@ -21,7 +21,7 @@ if not exist "%ProgramData%\chocolatey\bin\choco.exe" (
   )
 )
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ROOT%Register-ChocolateyUpdateTask.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%ROOT%Register-ChocolateyUpdateTask.ps1" -SourceDir "%~dp0."
 if errorlevel 1 (
   echo Registration failed.
   pause

@@ -23,6 +23,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# $PSScriptRoot can be empty in param defaults on Windows PowerShell 5.1; fall back.
+if ([string]::IsNullOrWhiteSpace($SourceDir)) {
+    $SourceDir = if ($PSCommandPath) { Split-Path -Parent $PSCommandPath }
+                 else { Split-Path -Parent $MyInvocation.MyCommand.Definition }
+}
+if ([string]::IsNullOrWhiteSpace($SourceDir)) {
+    throw "Could not determine script folder. Pass -SourceDir explicitly."
+}
+
 function Test-IsElevated {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $p = New-Object Security.Principal.WindowsPrincipal($id)
