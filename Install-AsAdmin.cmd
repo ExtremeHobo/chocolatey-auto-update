@@ -29,9 +29,8 @@ if errorlevel 1 (
 )
 
 echo.
-echo Smoke-test DryRun (silent)...
-wscript //B //Nologo "%ProgramData%\ChocolateyAutoUpdate\scripts\Invoke-ChocolateyUpdateSilent.vbs" -DryRun
-echo DryRun exit=%ERRORLEVEL%
+echo Starting first real upgrade run now (via the scheduled task)...
+schtasks /Run /TN "Chocolatey Auto Update"
 echo Logs: %ProgramData%\ChocolateyAutoUpdate\logs\latest.log
 echo.
 schtasks /Query /TN "Chocolatey Auto Update" /V /FO LIST | findstr /I /C:"Task Name" /C:"Run As User" /C:"Task To Run" /C:"Start Time" /C:"Status" /C:"Run Level" /C:"Schedule Type"

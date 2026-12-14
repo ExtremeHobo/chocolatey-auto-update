@@ -39,7 +39,7 @@ iex ((New-Object System.Net.WebClient).DownloadString('https://community.chocola
 ## Install / register (any Windows box)
 
 1. Copy this folder somewhere convenient (or clone the repo).
-2. Easiest: double-click **`Install-AsAdmin.cmd`** and approve the one UAC prompt (registers the SYSTEM task and runs a silent DryRun smoke test).
+2. Easiest: double-click **`Install-AsAdmin.cmd`** and approve the one UAC prompt (registers the SYSTEM task and immediately starts a real upgrade run).
 
 Or open **elevated** PowerShell:
 
