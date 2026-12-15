@@ -8,15 +8,11 @@
   C:\ProgramData\ChocolateyAutoUpdate\logs. No interactive prompts. Exit code from choco
   is preserved (or a distinct code when choco itself is missing / cannot start).
 
-.PARAMETER DryRun
-  Log what would run and verify choco is reachable; do not upgrade packages.
-
 .PARAMETER LogDir
   Override log directory (default: C:\ProgramData\ChocolateyAutoUpdate\logs).
 #>
 [CmdletBinding()]
 param(
-    [switch]$DryRun,
     [string]$LogDir = 'C:\ProgramData\ChocolateyAutoUpdate\logs'
 )
 
@@ -73,7 +69,7 @@ try {
     # Also mirror into latest.log for easy tailing.
     $utf8NoBom = New-Object System.Text.UTF8Encoding $false
     [System.IO.File]::WriteAllText($script:LogFile, '', $utf8NoBom)
-    Write-Log "Begin Chocolatey upgrade (DryRun=$DryRun user=$env:USERNAME computer=$env:COMPUTERNAME pid=$PID)"
+    Write-Log "Begin Chocolatey upgrade (user=$env:USERNAME computer=$env:COMPUTERNAME pid=$PID)"
     Write-Log ("Identity: {0}" -f [Security.Principal.WindowsIdentity]::GetCurrent().Name)
 
     $choco = Resolve-ChocoPath
@@ -94,12 +90,6 @@ try {
 
     $argList = @('upgrade', 'all', '-y', '--no-progress', '--limit-output')
     Write-Log ("Command: `"{0}`" {1}" -f $choco, ($argList -join ' '))
-
-    if ($DryRun) {
-        Write-Log 'DryRun requested; skipping upgrade.'
-        Copy-Item -LiteralPath $script:LogFile -Destination $latest -Force -ErrorAction SilentlyContinue
-        exit 0
-    }
 
     $stdoutLog = Join-Path $LogDir ("choco-upgrade-{0}.stdout.log" -f $stamp)
     $stderrLog = Join-Path $LogDir ("choco-upgrade-{0}.stderr.log" -f $stamp)

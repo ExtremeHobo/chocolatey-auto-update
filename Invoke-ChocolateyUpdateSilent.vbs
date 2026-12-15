@@ -1,6 +1,6 @@
 ' Silent launcher for Update-ChocolateyPackages.ps1
 ' Avoids a visible PowerShell / console window (wscript, WindowStyle 0).
-' Optional args after the script path are forwarded to PowerShell (e.g. -DryRun).
+' Optional args after the script path are forwarded to PowerShell.
 
 Option Explicit
 

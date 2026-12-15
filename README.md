@@ -72,14 +72,7 @@ schtasks /Create /TN "Chocolatey Auto Update" /XML .\ChocolateyAutoUpdate.task.x
 
 ## Smoke test (silent)
 
-Dry run (no upgrades; verifies choco + logging):
-
-```powershell
-wscript //B //Nologo "C:\ProgramData\ChocolateyAutoUpdate\scripts\Invoke-ChocolateyUpdateSilent.vbs" -DryRun
-Get-Content C:\ProgramData\ChocolateyAutoUpdate\logs\latest.log
-```
-
-Or run the task once (still silent / no window):
+Run the task once (silent / no window):
 
 ```powershell
 schtasks /Run /TN "Chocolatey Auto Update"
