@@ -8,7 +8,7 @@ Designed for always-on Windows boxes (homelab / servers) where a flashing PowerS
 
 | Piece | Role |
 | --- | --- |
-| `Update-ChocolateyPackages.ps1` | Runs `choco upgrade all -y --no-progress`, logs under ProgramData, preserves exit codes |
+| `Update-ChocolateyPackages.ps1` | Upgrades each outdated package individually (one failure never blocks the rest; dependency failures retried with `--ignore-dependencies`), logs under ProgramData, preserves exit codes |
 | `Invoke-ChocolateyUpdateSilent.vbs` | `wscript` launcher (WindowStyle 0) so PowerShell never flashes |
 | `Register-ChocolateyUpdateTask.ps1` | Copies scripts to ProgramData and registers the scheduled task |
 | `ChocolateyAutoUpdate.task.xml` | Optional raw Task Scheduler XML (SYSTEM / Hidden / daily 03:00) |

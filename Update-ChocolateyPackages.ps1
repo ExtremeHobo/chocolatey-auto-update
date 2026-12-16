@@ -88,34 +88,53 @@ try {
         Write-Log ("choco --version failed: {0}" -f $_.Exception.Message) 'WARN'
     }
 
-    $argList = @('upgrade', 'all', '-y', '--no-progress')
-    Write-Log ("Command: `"{0}`" {1}" -f $choco, ($argList -join ' '))
-
-    $stdoutLog = Join-Path $LogDir ("choco-upgrade-{0}.stdout.log" -f $stamp)
-    $stderrLog = Join-Path $LogDir ("choco-upgrade-{0}.stderr.log" -f $stamp)
-
-    $proc = Start-Process -FilePath $choco `
-        -ArgumentList $argList `
-        -WorkingDirectory (Split-Path -Parent $choco) `
-        -RedirectStandardOutput $stdoutLog `
-        -RedirectStandardError $stderrLog `
-        -WindowStyle Hidden `
-        -Wait `
-        -PassThru `
-        -ErrorAction Stop
-
-    $exitCode = $proc.ExitCode
-    Write-Log ("choco exited with code {0}" -f $exitCode)
-
-    foreach ($side in @(@{Path=$stdoutLog; Label='stdout'}, @{Path=$stderrLog; Label='stderr'})) {
-        if (Test-Path -LiteralPath $side.Path) {
-            $tail = Get-Content -LiteralPath $side.Path -Tail 80 -ErrorAction SilentlyContinue
-            if ($tail) {
-                Write-Log ("--- {0} (tail) ---" -f $side.Label)
-                foreach ($t in $tail) { Write-Log ("  {0}" -f $t) }
-            }
+    # Upgrade packages ONE AT A TIME so a single broken package/dependency
+    # (e.g. keepass.install, KB2919355) can't block every other upgrade.
+    $outdatedRaw = & $choco outdated --limit-output --no-progress 2>&1
+    $outdated = @()
+    foreach ($line in $outdatedRaw) {
+        $p = "$line".Split('|')
+        if ($p.Count -ge 4 -and $p[0] -and $p[3].Trim() -ne 'true') {
+            $outdated += [pscustomobject]@{ Name = $p[0].Trim(); From = $p[1]; To = $p[2] }
         }
     }
+    Write-Log ("Outdated packages: {0}" -f $outdated.Count)
+    foreach ($o in $outdated) { Write-Log ("  {0} {1} -> {2}" -f $o.Name, $o.From, $o.To) }
+
+    $upgraded = @(); $failed = @()
+    foreach ($o in $outdated) {
+        $pkgLog = Join-Path $LogDir ("choco-upgrade-{0}-{1}.out.log" -f $stamp, $o.Name)
+        Write-Log ("Upgrading {0} ..." -f $o.Name)
+        $out = & $choco upgrade $o.Name -y --no-progress 2>&1
+        $code = $LASTEXITCODE
+        $out | Out-File -LiteralPath $pkgLog -Encoding UTF8
+
+        # Dependency-resolution failures (stale/unlisted deps like kb2919442 or a stuck
+        # keepass.install): retry without re-resolving dependencies.
+        if ($code -ne 0 -and (($out | Out-String) -match 'Unable to resolve dependenc|Unable to find a version of')) {
+            Write-Log ("  dependency problem; retrying {0} with --ignore-dependencies" -f $o.Name) 'WARN'
+            $out = & $choco upgrade $o.Name -y --no-progress --ignore-dependencies 2>&1
+            $code = $LASTEXITCODE
+            $out | Out-File -LiteralPath $pkgLog -Encoding UTF8 -Append
+        }
+
+        if ($code -eq 0 -or $code -eq 3010) {
+            $upgraded += $o
+            Write-Log ("  OK   {0} {1} -> {2}" -f $o.Name, $o.From, $o.To)
+        }
+        else {
+            $failed += $o
+            Write-Log ("  FAIL {0} (exit {1}) - see {2}" -f $o.Name, $code, $pkgLog) 'ERROR'
+            $out | Select-Object -Last 15 | ForEach-Object { Write-Log ("       {0}" -f $_) 'ERROR' }
+        }
+    }
+
+    Write-Log '================ SUMMARY ================'
+    Write-Log ("Upgraded: {0}" -f $upgraded.Count)
+    foreach ($o in $upgraded) { Write-Log ("  {0} {1} -> {2}" -f $o.Name, $o.From, $o.To) }
+    Write-Log ("Failed:   {0}" -f $failed.Count)
+    foreach ($o in $failed) { Write-Log ("  {0}" -f $o.Name) 'ERROR' }
+    $exitCode = if ($failed.Count -gt 0) { 1 } else { 0 }
 
     Copy-Item -LiteralPath $script:LogFile -Destination $latest -Force -ErrorAction SilentlyContinue
     exit $exitCode
