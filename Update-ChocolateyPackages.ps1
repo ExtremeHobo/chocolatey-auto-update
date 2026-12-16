@@ -88,7 +88,7 @@ try {
         Write-Log ("choco --version failed: {0}" -f $_.Exception.Message) 'WARN'
     }
 
-    $argList = @('upgrade', 'all', '-y', '--no-progress', '--limit-output')
+    $argList = @('upgrade', 'all', '-y', '--no-progress')
     Write-Log ("Command: `"{0}`" {1}" -f $choco, ($argList -join ' '))
 
     $stdoutLog = Join-Path $LogDir ("choco-upgrade-{0}.stdout.log" -f $stamp)
