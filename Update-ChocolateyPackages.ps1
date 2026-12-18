@@ -101,6 +101,26 @@ try {
     Write-Log ("Outdated packages: {0}" -f $outdated.Count)
     foreach ($o in $outdated) { Write-Log ("  {0} {1} -> {2}" -f $o.Name, $o.From, $o.To) }
 
+    # Heal broken dependency constraints in the lib folder first (e.g. keepass 2.62.0
+    # needs keepass.install >= 2.62.0 but keepass.install is stuck at 2.54.0). While any
+    # such constraint is unresolved, choco refuses to upgrade ANY package.
+    $healed = @{}
+    for ($pass = 0; $pass -lt 5; $pass++) {
+        $probe = (& $choco upgrade chocolatey -y --no-progress --noop 2>&1 | Out-String)
+        $ms = [regex]::Matches($probe, "'([\w\.\-]+) [\d\.]+ constraint: ([\w\.\-]+) \(>= ([\d\.]+)\)'")
+        $todo = @($ms | Where-Object { -not $healed.ContainsKey($_.Groups[2].Value) })
+        if ($todo.Count -eq 0) { break }
+        foreach ($m in $todo) {
+            $dep = $m.Groups[2].Value; $ver = $m.Groups[3].Value
+            $healed[$dep] = $true
+            Write-Log ("Broken constraint: {0} needs {1} >= {2}; upgrading {1} directly" -f $m.Groups[1].Value, $dep, $ver) 'WARN'
+            $hOut = & $choco upgrade $dep -y --no-progress --ignore-dependencies 2>&1
+            $hCode = $LASTEXITCODE
+            Write-Log ("  heal {0} exit {1}" -f $dep, $hCode)
+            if ($hCode -ne 0) { $hOut | Select-Object -Last 15 | ForEach-Object { Write-Log ("       {0}" -f $_) 'ERROR' } }
+        }
+    }
+
     $upgraded = @(); $failed = @()
     foreach ($o in $outdated) {
         $pkgLog = Join-Path $LogDir ("choco-upgrade-{0}-{1}.out.log" -f $stamp, $o.Name)
