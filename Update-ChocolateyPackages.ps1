@@ -101,51 +101,73 @@ try {
     Write-Log ("Outdated packages: {0}" -f $outdated.Count)
     foreach ($o in $outdated) { Write-Log ("  {0} {1} -> {2}" -f $o.Name, $o.From, $o.To) }
 
-    # Heal broken dependency constraints in the lib folder first (e.g. keepass 2.62.0
-    # needs keepass.install >= 2.62.0 but keepass.install is stuck at 2.54.0). While any
-    # such constraint is unresolved, choco refuses to upgrade ANY package.
-    $healed = @{}
-    for ($pass = 0; $pass -lt 5; $pass++) {
-        $probe = (& $choco upgrade chocolatey -y --no-progress --noop 2>&1 | Out-String)
-        $ms = [regex]::Matches($probe, "'([\w\.\-]+) [\d\.]+ constraint: ([\w\.\-]+) \(>= ([\d\.]+)\)'")
-        $todo = @($ms | Where-Object { -not $healed.ContainsKey($_.Groups[2].Value) })
-        if ($todo.Count -eq 0) { break }
-        foreach ($m in $todo) {
-            $dep = $m.Groups[2].Value; $ver = $m.Groups[3].Value
-            $healed[$dep] = $true
-            Write-Log ("Broken constraint: {0} needs {1} >= {2}; upgrading {1} directly" -f $m.Groups[1].Value, $dep, $ver) 'WARN'
-            $hOut = & $choco upgrade $dep -y --no-progress --ignore-dependencies 2>&1
-            $hCode = $LASTEXITCODE
-            Write-Log ("  heal {0} exit {1}" -f $dep, $hCode)
-            if ($hCode -ne 0) { $hOut | Select-Object -Last 15 | ForEach-Object { Write-Log ("       {0}" -f $_) 'ERROR' } }
-        }
+    $constraintRx = "'([\w\.\-]+) [\d\.]+ constraint: ([\w\.\-]+) \(>= ([\d\.]+)\)'"
+
+    function Invoke-Choco([string]$Name, [string[]]$Extra) {
+        $o = & $choco upgrade $Name -y --no-progress @Extra 2>&1
+        return @{ Code = $LASTEXITCODE; Out = $o; Text = ($o | Out-String) }
     }
 
+    # Close the app a package installs (e.g. KeePass.exe for keepass.install) so its
+    # installer can replace files. Only used after a normal attempt has already failed.
+    function Stop-PackageApp([string]$Name) {
+        $base = $Name -replace '\.(install|portable|app)$', ''
+        $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.Id -ne $PID -and $_.ProcessName -notmatch '^(choco|powershell|pwsh|wscript|cmd|conhost)$' -and
+            ($_.ProcessName -like "$base*" -or ($_.Path -and $_.Path -like "*\$base*\*"))
+        }
+        foreach ($pr in $procs) {
+            Write-Log ("  closing running app {0} (pid {1}) so {2} can upgrade" -f $pr.ProcessName, $pr.Id, $Name) 'WARN'
+            Stop-Process -Id $pr.Id -Force -ErrorAction SilentlyContinue
+        }
+        if ($procs) { Start-Sleep -Seconds 3 }
+        return [bool]$procs
+    }
+
+    # Upgrade one package, fixing the known failure modes automatically:
+    #  1. broken lib constraint (keepass needs keepass.install >= X) -> upgrade that dep first
+    #  2. unresolvable/stale dependency (kb2919442)                  -> --ignore-dependencies
+    #  3. installer fails because the app is running                  -> close app, retry
+    function Update-Package([string]$Name, [int]$Depth = 0) {
+        $r = Invoke-Choco $Name @()
+        $log = @($r.Out)
+        if ($r.Code -ne 0 -and $Depth -lt 3) {
+            foreach ($m in [regex]::Matches($r.Text, $constraintRx)) {
+                $dep = $m.Groups[2].Value
+                if ($dep -ne $Name -and -not $script:healed.ContainsKey($dep)) {
+                    $script:healed[$dep] = $true
+                    Write-Log ("  broken constraint: {0} needs {1} >= {2}; fixing {1} first" -f $m.Groups[1].Value, $dep, $m.Groups[3].Value) 'WARN'
+                    $h = Update-Package $dep ($Depth + 1)
+                    Write-Log ("  fix {0} exit {1}" -f $dep, $h.Code)
+                }
+            }
+            if ($script:healed.Count) { $r = Invoke-Choco $Name @(); $log += $r.Out }
+        }
+        if ($r.Code -ne 0 -and $r.Text -match 'Unable to resolve dependenc|Unable to find a version of|constraint') {
+            Write-Log ("  dependency problem; retrying {0} with --ignore-dependencies" -f $Name) 'WARN'
+            $r = Invoke-Choco $Name @('--ignore-dependencies'); $log += $r.Out
+        }
+        if ($r.Code -ne 0 -and $r.Code -ne 3010 -and (Stop-PackageApp $Name)) {
+            $r = Invoke-Choco $Name @('--ignore-dependencies'); $log += $r.Out
+        }
+        return @{ Code = $r.Code; Out = $log }
+    }
+
+    $script:healed = @{}
     $upgraded = @(); $failed = @()
     foreach ($o in $outdated) {
         $pkgLog = Join-Path $LogDir ("choco-upgrade-{0}-{1}.out.log" -f $stamp, $o.Name)
         Write-Log ("Upgrading {0} ..." -f $o.Name)
-        $out = & $choco upgrade $o.Name -y --no-progress 2>&1
-        $code = $LASTEXITCODE
-        $out | Out-File -LiteralPath $pkgLog -Encoding UTF8
-
-        # Dependency-resolution failures (stale/unlisted deps like kb2919442 or a stuck
-        # keepass.install): retry without re-resolving dependencies.
-        if ($code -ne 0 -and (($out | Out-String) -match 'Unable to resolve dependenc|Unable to find a version of')) {
-            Write-Log ("  dependency problem; retrying {0} with --ignore-dependencies" -f $o.Name) 'WARN'
-            $out = & $choco upgrade $o.Name -y --no-progress --ignore-dependencies 2>&1
-            $code = $LASTEXITCODE
-            $out | Out-File -LiteralPath $pkgLog -Encoding UTF8 -Append
-        }
-
-        if ($code -eq 0 -or $code -eq 3010) {
+        $res = Update-Package $o.Name
+        $res.Out | Out-File -LiteralPath $pkgLog -Encoding UTF8
+        if ($res.Code -eq 0 -or $res.Code -eq 3010) {
             $upgraded += $o
             Write-Log ("  OK   {0} {1} -> {2}" -f $o.Name, $o.From, $o.To)
         }
         else {
             $failed += $o
-            Write-Log ("  FAIL {0} (exit {1}) - see {2}" -f $o.Name, $code, $pkgLog) 'ERROR'
-            $out | Select-Object -Last 15 | ForEach-Object { Write-Log ("       {0}" -f $_) 'ERROR' }
+            Write-Log ("  FAIL {0} (exit {1}) - see {2}" -f $o.Name, $res.Code, $pkgLog) 'ERROR'
+            $res.Out | Select-Object -Last 15 | ForEach-Object { Write-Log ("       {0}" -f $_) 'ERROR' }
         }
     }
 
