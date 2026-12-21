@@ -8,7 +8,7 @@ Designed for always-on Windows boxes (homelab / servers) where a flashing PowerS
 
 | Piece | Role |
 | --- | --- |
-| `Update-ChocolateyPackages.ps1` | Upgrades each outdated package individually (one failure never blocks the rest; broken dependency constraints repaired automatically, stale dependencies retried with `--ignore-dependencies`, and an app that blocks its own upgrade is closed and retried), logs under ProgramData, preserves exit codes |
+| `Update-ChocolateyPackages.ps1` | Upgrades each outdated package individually with `choco upgrade <name> -y --no-progress --ignore-dependencies` (dependency constraints never block an upgrade; one failure never blocks the rest; an app that blocks its own upgrade is closed and retried). Sets Chocolatey `webRequestTimeoutSeconds` to **600** (10 minutes) for the run, then restores the previous value. Logs under ProgramData. |
 | `Invoke-ChocolateyUpdateSilent.vbs` | `wscript` launcher (WindowStyle 0) so PowerShell never flashes |
 | `Register-ChocolateyUpdateTask.ps1` | Copies scripts to ProgramData and registers the scheduled task |
 | `ChocolateyAutoUpdate.task.xml` | Optional raw Task Scheduler XML (SYSTEM / Hidden / daily 03:00) |
@@ -108,6 +108,8 @@ Remove-Item -Recurse -Force C:\ProgramData\ChocolateyAutoUpdate
 
 ## Notes
 
+- Every `choco upgrade` uses `--ignore-dependencies`, so upgrades proceed even when dependency constraints fail. The script does not repair broken constraints or retry without that flag.
+- Chocolatey has no CLI flag for web request timeout (`--execution-timeout` is the command execution timeout). For each run the updater sets `webRequestTimeoutSeconds` to `600` and restores the previous value afterward so `choco --version`, `choco outdated`, and `choco upgrade` all use a 10-minute web timeout.
 - Packages that require interactive reboot prompts are still non-interactive (`-y`); pending reboots may leave some upgrades for a later run.
 - The task allows start when a run was missed (`StartWhenAvailable`) and ignores overlapping instances.
 - Do not put Chocolatey API keys or private feed credentials in these scripts; configure those via Chocolatey's own config under ProgramData if needed.
