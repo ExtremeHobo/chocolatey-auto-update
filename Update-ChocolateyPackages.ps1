@@ -4,9 +4,13 @@
   Silently upgrade every installed Chocolatey package. Intended for Task Scheduler (SYSTEM).
 
 .DESCRIPTION
-  Runs `choco upgrade all -y --no-progress` with logging under
-  C:\ProgramData\ChocolateyAutoUpdate\logs. No interactive prompts. Exit code from choco
-  is preserved (or a distinct code when choco itself is missing / cannot start).
+  Finds outdated packages with `choco outdated --limit-output --no-progress`, then
+  upgrades each one with `choco upgrade <name> -y --no-progress --ignore-dependencies`.
+  Dependency constraints are skipped so an upgrade always proceeds. For the duration
+  of the run, Chocolatey `webRequestTimeoutSeconds` is set to 600 (10 minutes) and
+  restored afterward. Logging is under C:\ProgramData\ChocolateyAutoUpdate\logs.
+  No interactive prompts. Exit code is 0 on success, 1 if any package failed, or a
+  distinct code when choco itself is missing / cannot start.
 
 .PARAMETER LogDir
   Override log directory (default: C:\ProgramData\ChocolateyAutoUpdate\logs).
@@ -23,6 +27,9 @@ $ProgressPreference = 'SilentlyContinue'
 $EXIT_CHOCO_MISSING = 60
 $EXIT_CHOCO_START_FAILED = 61
 $EXIT_UNEXPECTED = 62
+
+# Chocolatey has no per-command web-timeout flag; override the config setting for this run.
+$WEB_REQUEST_TIMEOUT_SECONDS = 600
 
 function Write-Log {
     param([string]$Message, [string]$Level = 'INFO')
@@ -57,6 +64,61 @@ function Resolve-ChocoPath {
     return $null
 }
 
+function Get-ChocoConfigValue {
+    param([string]$Choco, [string]$Name)
+    $raw = & $Choco config get --name=$Name --limit-output 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) {
+        return $null
+    }
+    foreach ($line in ($raw -split "`r?`n")) {
+        $t = $line.Trim()
+        if ($t -match '^\d+$') {
+            return $t
+        }
+        if ($t -match '=\s*(\d+)\s*$') {
+            return $Matches[1]
+        }
+    }
+    return $null
+}
+
+function Set-ChocoConfigValue {
+    param([string]$Choco, [string]$Name, [string]$Value)
+    $out = & $Choco config set --name=$Name --value=$Value 2>&1 | Out-String
+    # 0 = updated; 2 = already set (enhanced exit codes).
+    return @{ Code = $LASTEXITCODE; Text = $out.Trim(); Ok = ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 2) }
+}
+
+$script:RestoreWebTimeout = $false
+$script:PreviousWebTimeout = $null
+$script:ChocoPath = $null
+
+function Restore-ChocoWebRequestTimeout {
+    if (-not $script:RestoreWebTimeout -or -not $script:ChocoPath) {
+        return
+    }
+    $script:RestoreWebTimeout = $false
+    if ([string]::IsNullOrWhiteSpace($script:PreviousWebTimeout)) {
+        Write-Log 'Skipping webRequestTimeoutSeconds restore; previous value was unknown.' 'WARN'
+        return
+    }
+    if ($script:PreviousWebTimeout -eq "$WEB_REQUEST_TIMEOUT_SECONDS") {
+        return
+    }
+    try {
+        $restored = Set-ChocoConfigValue $script:ChocoPath 'webRequestTimeoutSeconds' $script:PreviousWebTimeout
+        if ($restored.Ok) {
+            Write-Log ("Restored webRequestTimeoutSeconds={0}" -f $script:PreviousWebTimeout)
+        }
+        else {
+            Write-Log ("Failed to restore webRequestTimeoutSeconds={0}: {1}" -f $script:PreviousWebTimeout, $restored.Text) 'WARN'
+        }
+    }
+    catch {
+        Write-Log ("Failed to restore webRequestTimeoutSeconds: {0}" -f $_.Exception.Message) 'WARN'
+    }
+}
+
 try {
     if (-not (Test-Path -LiteralPath $LogDir)) {
         New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
@@ -79,7 +141,25 @@ try {
         exit $EXIT_CHOCO_MISSING
     }
 
+    $script:ChocoPath = $choco
     Write-Log "Using choco: $choco"
+
+    try {
+        $script:PreviousWebTimeout = Get-ChocoConfigValue $choco 'webRequestTimeoutSeconds'
+        Write-Log ("Current webRequestTimeoutSeconds={0}" -f $(if ($script:PreviousWebTimeout) { $script:PreviousWebTimeout } else { '(unknown)' }))
+        $setTimeout = Set-ChocoConfigValue $choco 'webRequestTimeoutSeconds' "$WEB_REQUEST_TIMEOUT_SECONDS"
+        if ($setTimeout.Ok) {
+            $script:RestoreWebTimeout = $true
+            Write-Log ("Set webRequestTimeoutSeconds={0} for this run" -f $WEB_REQUEST_TIMEOUT_SECONDS)
+        }
+        else {
+            Write-Log ("Failed to set webRequestTimeoutSeconds={0}: {1}" -f $WEB_REQUEST_TIMEOUT_SECONDS, $setTimeout.Text) 'WARN'
+        }
+    }
+    catch {
+        Write-Log ("Could not set webRequestTimeoutSeconds={0}: {1}" -f $WEB_REQUEST_TIMEOUT_SECONDS, $_.Exception.Message) 'WARN'
+    }
+
     try {
         $verOut = & $choco --version 2>&1 | Out-String
         Write-Log ("choco --version => {0}" -f $verOut.Trim())
@@ -88,8 +168,9 @@ try {
         Write-Log ("choco --version failed: {0}" -f $_.Exception.Message) 'WARN'
     }
 
-    # Upgrade packages ONE AT A TIME so a single broken package/dependency
-    # (e.g. keepass.install, KB2919355) can't block every other upgrade.
+    # Upgrade packages ONE AT A TIME so a single broken package
+    # can't block every other upgrade. --ignore-dependencies skips
+    # constraint checks so each upgrade always proceeds.
     $outdatedRaw = & $choco outdated --limit-output --no-progress 2>&1
     $outdated = @()
     foreach ($line in $outdatedRaw) {
@@ -101,10 +182,8 @@ try {
     Write-Log ("Outdated packages: {0}" -f $outdated.Count)
     foreach ($o in $outdated) { Write-Log ("  {0} {1} -> {2}" -f $o.Name, $o.From, $o.To) }
 
-    $constraintRx = "'([\w\.\-]+) [\d\.]+ constraint: ([\w\.\-]+) \(>= ([\d\.]+)\)'"
-
-    function Invoke-Choco([string]$Name, [string[]]$Extra) {
-        $o = & $choco upgrade $Name -y --no-progress @Extra 2>&1
+    function Invoke-Choco([string]$Name) {
+        $o = & $choco upgrade $Name -y --no-progress --ignore-dependencies 2>&1
         return @{ Code = $LASTEXITCODE; Out = $o; Text = ($o | Out-String) }
     }
 
@@ -124,36 +203,17 @@ try {
         return [bool]$procs
     }
 
-    # Upgrade one package, fixing the known failure modes automatically:
-    #  1. broken lib constraint (keepass needs keepass.install >= X) -> upgrade that dep first
-    #  2. unresolvable/stale dependency (kb2919442)                  -> --ignore-dependencies
-    #  3. installer fails because the app is running                  -> close app, retry
-    function Update-Package([string]$Name, [int]$Depth = 0) {
-        $r = Invoke-Choco $Name @()
+    # Upgrade one package. Dependency checks are always skipped.
+    # If the installer fails because the app is running, close it and retry.
+    function Update-Package([string]$Name) {
+        $r = Invoke-Choco $Name
         $log = @($r.Out)
-        if ($r.Code -ne 0 -and $Depth -lt 3) {
-            foreach ($m in [regex]::Matches($r.Text, $constraintRx)) {
-                $dep = $m.Groups[2].Value
-                if ($dep -ne $Name -and -not $script:healed.ContainsKey($dep)) {
-                    $script:healed[$dep] = $true
-                    Write-Log ("  broken constraint: {0} needs {1} >= {2}; fixing {1} first" -f $m.Groups[1].Value, $dep, $m.Groups[3].Value) 'WARN'
-                    $h = Update-Package $dep ($Depth + 1)
-                    Write-Log ("  fix {0} exit {1}" -f $dep, $h.Code)
-                }
-            }
-            if ($script:healed.Count) { $r = Invoke-Choco $Name @(); $log += $r.Out }
-        }
-        if ($r.Code -ne 0 -and $r.Text -match 'Unable to resolve dependenc|Unable to find a version of|constraint') {
-            Write-Log ("  dependency problem; retrying {0} with --ignore-dependencies" -f $Name) 'WARN'
-            $r = Invoke-Choco $Name @('--ignore-dependencies'); $log += $r.Out
-        }
         if ($r.Code -ne 0 -and $r.Code -ne 3010 -and (Stop-PackageApp $Name)) {
-            $r = Invoke-Choco $Name @('--ignore-dependencies'); $log += $r.Out
+            $r = Invoke-Choco $Name; $log += $r.Out
         }
         return @{ Code = $r.Code; Out = $log }
     }
 
-    $script:healed = @{}
     $upgraded = @(); $failed = @()
     foreach ($o in $outdated) {
         $pkgLog = Join-Path $LogDir ("choco-upgrade-{0}-{1}.out.log" -f $stamp, $o.Name)
@@ -178,12 +238,14 @@ try {
     foreach ($o in $failed) { Write-Log ("  {0}" -f $o.Name) 'ERROR' }
     $exitCode = if ($failed.Count -gt 0) { 1 } else { 0 }
 
+    Restore-ChocoWebRequestTimeout
     Copy-Item -LiteralPath $script:LogFile -Destination $latest -Force -ErrorAction SilentlyContinue
     exit $exitCode
 }
 catch {
     try {
         Write-Log ("UNEXPECTED: {0}" -f $_.Exception.Message) 'ERROR'
+        Restore-ChocoWebRequestTimeout
         if ($script:LogFile -and (Test-Path -LiteralPath $script:LogFile)) {
             $latest = Join-Path $LogDir 'latest.log'
             Copy-Item -LiteralPath $script:LogFile -Destination $latest -Force -ErrorAction SilentlyContinue
